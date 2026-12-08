@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Check translation key parity
+        run: node scripts/check-locales.mjs
+
+  integration:
+    name: Docker integration
+    runs-on: ubuntu-latest
+    needs: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Configure test environment
+        run: |
+          cp .env.example .env
+          sed -i 's/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=ci-postgres-password-9x2/' .env
+          sed -i 's/^APP_SECRET=.*/APP_SECRET=ci-app-secret-0123456789abcdef0123456789abcdef/' .env
+          sed -i 's/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=ci-admin-password-123/' .env
+          sed -i 's/^ADMIN_EMAIL=.*/ADMIN_EMAIL=admin@example.com/' .env
+          sed -i 's/^CDN_DOMAIN=.*/CDN_DOMAIN=localhost/' .env
+          sed -i 's/^PUBLIC_BASE_URL=.*/PUBLIC_BASE_URL=http:\/\/localhost:8080/' .env
+          sed -i 's/^COOKIE_SECURE=.*/COOKIE_SECURE=false/' .env
+      - name: Build stack
+        run: docker compose build
+      - name: Start stack
+        run: docker compose up -d
+      - name: Wait for health
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8090/api/health >/dev/null 2>&1; then
+              echo "healthy after ${i} attempts"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "stack did not become healthy"
+          docker compose ps
+          docker compose logs --tail=100
+          exit 1
+      - name: Install test client
+        run: pip install requests
+      - name: Run integration test
+        run: python tests/integration.py
+      - name: Collect logs
+        if: failure()
+        run: docker compose logs --tail=200
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  compose:
+    name: Compose config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp .env.example .env
+      - run: docker compose config --quiet

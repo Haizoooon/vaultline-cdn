@@ -1,0 +1,65 @@
+name: Bug report
+description: Report a reproducible problem with Vaultline CDN
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug. Please remove secrets, API keys, domains and personal data from logs before posting.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `curl -s http://localhost:8090/api/health` or the version shown in Settings → System.
+      placeholder: "1.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected component
+      options:
+        - Dashboard / frontend
+        - Backend API
+        - CDN origin / nginx
+        - Docker / deployment
+        - Setup wizard
+        - Translations
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Upload ...
+        3. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: `docker compose logs backend cdn` or browser console output. Redact secrets.
+      render: shell
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Docker version, browser, reverse proxy, deployment details.
+      placeholder: "Debian 12, Docker 27, Caddy 2, Firefox 128"
+    validations:
+      required: false

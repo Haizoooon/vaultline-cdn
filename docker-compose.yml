@@ -1,0 +1,186 @@
+name: vaultline-cdn
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "${LOG_MAX_SIZE:-10m}"
+    max-file: "${LOG_MAX_FILE:-3}"
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cdn}
+      POSTGRES_USER: ${POSTGRES_USER:-cdn}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cdn} -d ${POSTGRES_DB:-cdn}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - internal
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - internal
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  # One-shot helper that prepares ownership/permissions on the shared volume.
+  permissions:
+    image: alpine:3.21
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /data/files /data/private /data/thumbs /data/tmp /data/logs /data/config /data/certs
+        chown 1000:1000 /data /data/files /data/private /data/thumbs /data/tmp /data/config /data/logs
+        chmod 755 /data /data/files /data/private /data/thumbs /data/certs
+    volumes:
+      - cdn_data:/data
+    logging: *default-logging
+
+  backend:
+    build:
+      context: ./backend
+    image: vaultline-cdn/backend:1.1.0
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      STORAGE_ROOT: /data
+      DATABASE_URL: postgres://${POSTGRES_USER:-cdn}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-cdn}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      TRUST_PROXY: "true"
+      APP_VERSION: ${APP_VERSION:-1.1.0}
+      SOURCE_URL: ${SOURCE_URL:-}
+      TZ: ${TZ:-Europe/Berlin}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      permissions:
+        condition: service_completed_successfully
+    volumes:
+      - cdn_data:/data
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    expose:
+      - "3000"
+    networks:
+      - internal
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+
+  cdn:
+    build:
+      context: ./cdn
+    image: vaultline-cdn/origin:1.1.0
+    restart: unless-stopped
+    environment:
+      STORAGE_ROOT: /data
+      CDN_DOMAIN: ${CDN_DOMAIN:-cdn.example.com}
+      APP_VERSION: ${APP_VERSION:-1.1.0}
+      SOURCE_URL: ${SOURCE_URL:-}
+      ALT_SVC_PORT: ${CDN_HTTPS_PORT:-8443}
+      TLS_CERT_PATH: ${TLS_CERT_PATH:-/data/certs/fullchain.pem}
+      TLS_KEY_PATH: ${TLS_KEY_PATH:-/data/certs/privkey.pem}
+      TZ: ${TZ:-Europe/Berlin}
+    depends_on:
+      backend:
+        condition: service_started
+      permissions:
+        condition: service_completed_successfully
+    volumes:
+      - cdn_data:/data
+    networks:
+      - internal
+    ports:
+      - "${CDN_HTTP_PORT:-8080}:8080"
+      - "${CDN_HTTPS_PORT:-8443}:8443/tcp"
+      - "${CDN_HTTPS_PORT:-8443}:8443/udp"
+    read_only: true
+    tmpfs:
+      - /run:size=16m
+      - /var/cache/nginx:size=256m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  frontend:
+    build:
+      context: ./frontend
+    image: vaultline-cdn/dashboard:1.1.0
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - internal
+    ports:
+      - "${ADMIN_PORT:-8090}:8080"
+    read_only: true
+    tmpfs:
+      - /var/run:size=16m
+      - /var/cache/nginx:size=64m
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+volumes:
+  db_data:
+  cdn_data:
+
+networks:
+  internal:
+    driver: bridge
