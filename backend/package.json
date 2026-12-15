@@ -17,10 +17,10 @@
     "@fastify/cookie": "^11.0.2",
     "@fastify/multipart": "^9.0.3",
     "file-type": "^19.6.0",
-    "fastify": "^5.2.1",
+    "fastify": "^5.12.9",
     "ioredis": "^5.4.2",
     "pg": "^8.13.1",
-    "sharp": "^0.33.5",
+    "sharp": "^0.35.6",
     "zod": "^3.24.1",
     "mime-types": "^2.1.35"
   },
